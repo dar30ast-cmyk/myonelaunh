@@ -8,6 +8,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.LauncherApps
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.os.Process
@@ -69,6 +70,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -86,8 +88,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.myonelaunh.data.AppInfo
 import com.example.myonelaunh.data.AppRepository
+import com.example.myonelaunh.data.LauncherSettings
+import com.example.myonelaunh.data.LauncherSettingsStore
 import com.example.myonelaunh.data.MediaRepository
 import com.example.myonelaunh.data.MediaState
+import com.example.myonelaunh.data.MetroAccentColors
 import com.example.myonelaunh.data.QuickAccessStore
 import com.example.myonelaunh.data.QuickApp
 import com.example.myonelaunh.data.SystemStats
@@ -107,6 +112,7 @@ import com.example.myonelaunh.ui.GlobalSearchOverlay
 import com.example.myonelaunh.ui.MacDock
 import com.example.myonelaunh.ui.MetroTileGrid
 import com.example.myonelaunh.ui.NiagaraAlphabet
+import com.example.myonelaunh.ui.SettingsOverlay
 import com.example.myonelaunh.ui.WidgetPickerDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -153,7 +159,10 @@ private fun LauncherHome() {
         }
     }
 
+    var reloadKey by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
+    var settings by remember { mutableStateOf(LauncherSettingsStore.load(context)) }
+
     var allApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var sections by remember { mutableStateOf<List<Pair<Char, List<AppInfo>>>>(emptyList()) }
     var tiles by remember { mutableStateOf<List<TileItem>>(emptyList()) }
@@ -172,6 +181,7 @@ private fun LauncherHome() {
 
     var showApps by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
     var widgetPickerVisible by remember { mutableStateOf(false) }
     var installedWidgets by remember { mutableStateOf<List<AppWidgetProviderInfo>>(emptyList()) }
@@ -217,6 +227,64 @@ private fun LauncherHome() {
     }
 
     val stats by produceSystemStats(context)
+    val accent = MetroAccentColors.getOrElse(settings.accentIndex) { MetroAccentColors[0] }
+    val isLight = settings.isLight
+
+    // Launchers для обоев и бэкапа
+    val pickWallpaperLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val updated = settings.copy(wallpaperUri = uri.toString())
+            settings = updated
+            LauncherSettingsStore.save(context, updated)
+        }
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            val json = LauncherSettingsStore.exportBackupJson(context)
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                Toast.makeText(context, "Резервная копия сохранена", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Toast.makeText(context, "Ошибка сохранения", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                Toast.makeText(context, "Не удалось прочитать файл", Toast.LENGTH_SHORT).show()
+            } else {
+                val ok = LauncherSettingsStore.importBackupJson(context, text)
+                if (ok) {
+                    settings = LauncherSettingsStore.load(context)
+                    reloadKey++
+                    Toast.makeText(context, "Настройки восстановлены", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Некорректный JSON", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     val launcherHolder = remember { mutableStateOf<ActivityResultLauncher<Intent>?>(null) }
 
@@ -309,9 +377,10 @@ private fun LauncherHome() {
         }
     }
 
-    BackHandler(enabled = showSearch) { showSearch = false }
-    BackHandler(enabled = showApps && !showSearch) { showApps = false }
-    BackHandler(enabled = !showApps && !showSearch) {
+    BackHandler(enabled = showSettings) { showSettings = false }
+    BackHandler(enabled = showSearch && !showSettings) { showSearch = false }
+    BackHandler(enabled = showApps && !showSearch && !showSettings) { showApps = false }
+    BackHandler(enabled = !showApps && !showSearch && !showSettings) {
         if (pagerState.currentPage == 0) {
             scope.launch { pagerState.animateScrollToPage(1) }
         }
@@ -331,7 +400,8 @@ private fun LauncherHome() {
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadKey) {
+        settings = LauncherSettingsStore.load(context)
         val apps = repo.loadApps()
         allApps = apps
         sections = apps
@@ -418,18 +488,53 @@ private fun LauncherHome() {
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(Color(0xFF0A0E17), Color(0xFF000000))
-                )
+    // Загрузка обоев
+    val wallpaperBitmap by produceState<ImageBitmap?>(null, settings.wallpaperUri) {
+        val uriStr = settings.wallpaperUri
+        value = if (uriStr.isNullOrBlank()) null else withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openInputStream(Uri.parse(uriStr))?.use { input ->
+                    BitmapFactory.decodeStream(input)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Фон: обои или градиент
+        if (wallpaperBitmap != null) {
+            Image(
+                bitmap = wallpaperBitmap!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
-    ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = settings.wallpaperDim))
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        if (isLight) {
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0xFFDCE4EF), Color(0xFFB8C4D6))
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                colors = listOf(Color(0xFF0A0E17), Color(0xFF000000))
+                            )
+                        }
+                    )
+            )
+        }
+
         if (loading) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Color(0xFF1BA1E2))
+                CircularProgressIndicator(color = accent)
             }
         } else {
             HorizontalPager(
@@ -460,7 +565,7 @@ private fun LauncherHome() {
                         ) {
                             Text(
                                 text = "ВИДЖЕТЫ",
-                                color = Color.White,
+                                color = if (isLight) Color(0xFF11151C) else Color.White,
                                 fontWeight = FontWeight.Light,
                                 fontSize = 20.sp,
                                 letterSpacing = 1.5.sp
@@ -468,7 +573,7 @@ private fun LauncherHome() {
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color.White.copy(alpha = 0.08f))
+                                    .background(if (isLight) Color(0xFF11151C).copy(alpha = 0.08f) else Color.White.copy(alpha = 0.08f))
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -483,14 +588,14 @@ private fun LauncherHome() {
                             ) {
                                 Text(
                                     text = "＋",
-                                    color = Color(0xFF1BA1E2),
+                                    color = accent,
                                     fontSize = 16.sp,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     text = "Добавить",
-                                    color = Color.White,
+                                    color = if (isLight) Color(0xFF11151C) else Color.White,
                                     fontSize = 13.sp
                                 )
                             }
@@ -508,13 +613,13 @@ private fun LauncherHome() {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                     Text(
                                         text = "Виджетов пока нет",
-                                        color = Color.White.copy(alpha = 0.65f),
+                                        color = if (isLight) Color(0xFF11151C).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.65f),
                                         fontSize = 16.sp
                                     )
                                     Spacer(Modifier.height(8.dp))
                                     Text(
                                         text = "Нажмите «Добавить», чтобы выбрать виджет.\nРазмер плитки можно сменить на 4×1 или 4×2.",
-                                        color = Color.White.copy(alpha = 0.4f),
+                                        color = if (isLight) Color(0xFF11151C).copy(alpha = 0.5f) else Color.White.copy(alpha = 0.4f),
                                         fontSize = 13.sp,
                                         textAlign = TextAlign.Center
                                     )
@@ -560,8 +665,16 @@ private fun LauncherHome() {
                                     .weight(1f)
                                     .height(44.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.07f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isLight) Color.White.copy(alpha = 0.65f)
+                                        else Color.White.copy(alpha = 0.07f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isLight) Color(0xFF11151C).copy(alpha = 0.1f)
+                                        else Color.White.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp)
+                                    )
                                     .pointerInput(Unit) {
                                         var total = 0f
                                         detectVerticalDragGestures(
@@ -584,24 +697,32 @@ private fun LauncherHome() {
                                 contentAlignment = Alignment.CenterStart
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("🔍", fontSize = 14.sp, color = Color.White.copy(alpha = 0.7f))
+                                    Text("🔍", fontSize = 14.sp, color = accent)
                                     Spacer(Modifier.width(10.dp))
                                     Text(
                                         text = "Поиск приложений и команд…",
-                                        color = Color.White.copy(alpha = 0.45f),
+                                        color = if (isLight) Color(0xFF11151C).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.45f),
                                         fontSize = 14.sp
                                     )
                                 }
                             }
 
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
 
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(42.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.07f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isLight) Color.White.copy(alpha = 0.65f)
+                                        else Color.White.copy(alpha = 0.07f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isLight) Color(0xFF11151C).copy(alpha = 0.1f)
+                                        else Color.White.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp)
+                                    )
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -620,14 +741,15 @@ private fun LauncherHome() {
                             ) {
                                 Text(
                                     text = "🔔",
-                                    color = Color.White.copy(alpha = if (notifAccessGranted) 0.85f else 0.55f),
-                                    fontSize = 18.sp
+                                    color = if (isLight) Color(0xFF11151C).copy(alpha = 0.85f)
+                                    else Color.White.copy(alpha = if (notifAccessGranted) 0.85f else 0.55f),
+                                    fontSize = 17.sp
                                 )
                                 if (!notifAccessGranted) {
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopEnd)
-                                            .padding(6.dp)
+                                            .padding(5.dp)
                                             .size(7.dp)
                                             .clip(CircleShape)
                                             .background(Color(0xFFE81123))
@@ -635,14 +757,22 @@ private fun LauncherHome() {
                                 }
                             }
 
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(6.dp))
 
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(42.dp)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.07f))
-                                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isLight) Color.White.copy(alpha = 0.65f)
+                                        else Color.White.copy(alpha = 0.07f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isLight) Color(0xFF11151C).copy(alpha = 0.1f)
+                                        else Color.White.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp)
+                                    )
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null
@@ -656,9 +786,40 @@ private fun LauncherHome() {
                             ) {
                                 Text(
                                     text = "＋",
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontSize = 22.sp,
+                                    color = if (isLight) Color(0xFF11151C).copy(alpha = 0.85f)
+                                    else Color.White.copy(alpha = 0.85f),
+                                    fontSize = 20.sp,
                                     fontWeight = FontWeight.Light
+                                )
+                            }
+
+                            Spacer(Modifier.width(6.dp))
+
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isLight) Color.White.copy(alpha = 0.65f)
+                                        else Color.White.copy(alpha = 0.07f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isLight) Color(0xFF11151C).copy(alpha = 0.1f)
+                                        else Color.White.copy(alpha = 0.08f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null
+                                    ) { showSettings = true },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "⚙",
+                                    color = if (isLight) Color(0xFF11151C).copy(alpha = 0.85f)
+                                    else Color.White.copy(alpha = 0.85f),
+                                    fontSize = 18.sp
                                 )
                             }
                         }
@@ -697,7 +858,8 @@ private fun LauncherHome() {
                         if (favorites.isNotEmpty()) {
                             Text(
                                 text = "ИЗБРАННОЕ",
-                                color = Color.White.copy(alpha = 0.6f),
+                                color = if (isLight) Color(0xFF11151C).copy(alpha = 0.65f)
+                                else Color.White.copy(alpha = 0.6f),
                                 fontSize = 11.sp,
                                 letterSpacing = 1.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -706,6 +868,7 @@ private fun LauncherHome() {
                             FavoriteGrid(
                                 favorites = favorites,
                                 badges = badges,
+                                labelColor = if (isLight) Color(0xFF11151C) else Color.White,
                                 iconProvider = iconProvider,
                                 onClick = { repo.launch(AppInfo(it.packageName, it.activityName, it.label)) },
                                 onLongClick = { favDialog = it },
@@ -717,7 +880,11 @@ private fun LauncherHome() {
                             Spacer(Modifier.height(8.dp))
                         }
 
-                        SwipeUpHint(onOpen = { showApps = true })
+                        SwipeUpHint(
+                            isLight = isLight,
+                            accent = accent,
+                            onOpen = { showApps = true }
+                        )
                     }
                 }
             }
@@ -737,7 +904,8 @@ private fun LauncherHome() {
                             .size(if (selected) 8.dp else 6.dp)
                             .clip(CircleShape)
                             .background(
-                                if (selected) Color(0xFF1BA1E2)
+                                if (selected) accent
+                                else if (isLight) Color(0xFF11151C).copy(alpha = 0.3f)
                                 else Color.White.copy(alpha = 0.35f)
                             )
                             .clickable(
@@ -797,6 +965,7 @@ private fun LauncherHome() {
             AppListSheet(
                 sections = sections,
                 badges = badges,
+                accent = accent,
                 listState = listState,
                 nestedScrollConnection = sheetNestedScroll,
                 offsetPx = { sheetOffset.value.roundToInt() },
@@ -843,12 +1012,48 @@ private fun LauncherHome() {
                 allApps = allApps,
                 badges = badges,
                 notificationAccessGranted = notifAccessGranted,
+                accentColor = accent,
+                isLight = isLight,
                 iconProvider = iconProvider,
                 onDismiss = { showSearch = false },
                 onLaunchApp = { app -> repo.launch(app) },
                 onLaunchWebSearch = { query -> launchWebSearch(context, query) },
                 onOpenSettings = { launchAndroidSettings(context) },
                 onOpenNotificationSettings = { openNotificationListenerSettings(context) }
+            )
+        }
+
+        if (showSettings) {
+            SettingsOverlay(
+                settings = settings,
+                notificationAccessGranted = notifAccessGranted,
+                onSettingsChange = { updated ->
+                    settings = updated
+                    LauncherSettingsStore.save(context, updated)
+                },
+                onPickWallpaper = {
+                    runCatching { pickWallpaperLauncher.launch(arrayOf("image/*")) }
+                },
+                onClearWallpaper = {
+                    val updated = settings.copy(wallpaperUri = null)
+                    settings = updated
+                    LauncherSettingsStore.save(context, updated)
+                },
+                onResetLayout = {
+                    LauncherSettingsStore.resetLayout(context)
+                    reloadKey++
+                    Toast.makeText(context, "Раскладка сброшена", Toast.LENGTH_SHORT).show()
+                },
+                onExportBackup = {
+                    runCatching { exportBackupLauncher.launch("myonelauncher_backup.json") }
+                },
+                onImportBackup = {
+                    runCatching { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                },
+                onOpenNotificationSettings = {
+                    openNotificationListenerSettings(context)
+                },
+                onDismiss = { showSettings = false }
             )
         }
 
@@ -908,19 +1113,19 @@ private fun LauncherHome() {
                         TextButton(onClick = {
                             tiles = TileStore.upsertAppTile(context, tiles, app, TileSize.S1x1)
                             appDialog = null
-                        }) { Text("1×1", color = Color(0xFF1BA1E2)) }
+                        }) { Text("1×1", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.upsertAppTile(context, tiles, app, TileSize.S2x1)
                             appDialog = null
-                        }) { Text("2×1", color = Color(0xFF1BA1E2)) }
+                        }) { Text("2×1", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.upsertAppTile(context, tiles, app, TileSize.S2x2)
                             appDialog = null
-                        }) { Text("2×2", color = Color(0xFF1BA1E2)) }
+                        }) { Text("2×2", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.upsertAppTile(context, tiles, app, TileSize.S4x1)
                             appDialog = null
-                        }) { Text("4×1", color = Color(0xFF1BA1E2)) }
+                        }) { Text("4×1", color = accent) }
                     }
                     Spacer(Modifier.height(8.dp))
                     Text("Быстрый доступ:")
@@ -962,7 +1167,7 @@ private fun LauncherHome() {
                                 val f = folderTiles.first()
                                 tiles = TileStore.addAppToFolder(context, tiles, f.id, app)
                                 appDialog = null
-                            }) { Text(folderTiles.first().label, color = Color(0xFF1BA1E2)) }
+                            }) { Text(folderTiles.first().label, color = accent) }
                         }
                         TextButton(onClick = {
                             createFolderWithApp = app
@@ -1010,7 +1215,7 @@ private fun LauncherHome() {
                             onValueChange = { newFolderName = it },
                             singleLine = true,
                             textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                            cursorBrush = SolidColor(Color(0xFF1BA1E2)),
+                            cursorBrush = SolidColor(accent),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1056,7 +1261,7 @@ private fun LauncherHome() {
                         onValueChange = { renameFolderName = it },
                         singleLine = true,
                         textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
-                        cursorBrush = SolidColor(Color(0xFF1BA1E2)),
+                        cursorBrush = SolidColor(accent),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -1090,23 +1295,23 @@ private fun LauncherHome() {
                         TextButton(onClick = {
                             tiles = TileStore.updateTileSize(context, tiles, tile.id, TileSize.S1x1)
                             tileDialog = null
-                        }) { Text("1×1", color = Color(0xFF1BA1E2)) }
+                        }) { Text("1×1", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.updateTileSize(context, tiles, tile.id, TileSize.S2x1)
                             tileDialog = null
-                        }) { Text("2×1", color = Color(0xFF1BA1E2)) }
+                        }) { Text("2×1", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.updateTileSize(context, tiles, tile.id, TileSize.S2x2)
                             tileDialog = null
-                        }) { Text("2×2", color = Color(0xFF1BA1E2)) }
+                        }) { Text("2×2", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.updateTileSize(context, tiles, tile.id, TileSize.S4x1)
                             tileDialog = null
-                        }) { Text("4×1", color = Color(0xFF1BA1E2)) }
+                        }) { Text("4×1", color = accent) }
                         TextButton(onClick = {
                             tiles = TileStore.updateTileSize(context, tiles, tile.id, TileSize.S4x2)
                             tileDialog = null
-                        }) { Text("4×2", color = Color(0xFF1BA1E2)) }
+                        }) { Text("4×2", color = accent) }
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(
@@ -1233,7 +1438,12 @@ private fun openNotificationListenerSettings(context: Context) {
 }
 
 @Composable
-private fun SwipeUpHint(onOpen: () -> Unit) {
+private fun SwipeUpHint(
+    isLight: Boolean,
+    accent: Color,
+    onOpen: () -> Unit
+) {
+    val baseColor = if (isLight) Color(0xFF11151C) else Color.White
     val infinite = rememberInfiniteTransition(label = "swipeHint")
     val arrowOffset by infinite.animateFloat(
         initialValue = 0f,
@@ -1281,14 +1491,14 @@ private fun SwipeUpHint(onOpen: () -> Unit) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = "▲",
-                color = Color.White.copy(alpha = arrowAlpha),
+                color = accent.copy(alpha = arrowAlpha),
                 fontSize = 14.sp,
                 modifier = Modifier.graphicsLayer { translationY = arrowOffset }
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 text = "ВСЕ ПРИЛОЖЕНИЯ",
-                color = Color.White.copy(alpha = 0.55f),
+                color = baseColor.copy(alpha = 0.6f),
                 fontSize = 11.sp,
                 letterSpacing = 1.5.sp,
                 fontWeight = FontWeight.Medium
@@ -1301,6 +1511,7 @@ private fun SwipeUpHint(onOpen: () -> Unit) {
 private fun AppListSheet(
     sections: List<Pair<Char, List<AppInfo>>>,
     badges: Map<String, Int>,
+    accent: Color,
     listState: androidx.compose.foundation.lazy.LazyListState,
     nestedScrollConnection: NestedScrollConnection,
     offsetPx: () -> Int,
@@ -1396,7 +1607,7 @@ private fun AppListSheet(
                         Text(
                             text = "🔍",
                             fontSize = 18.sp,
-                            color = Color.White.copy(alpha = 0.8f),
+                            color = accent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable(
@@ -1431,7 +1642,7 @@ private fun AppListSheet(
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🔍", fontSize = 13.sp, color = Color.White.copy(alpha = 0.6f))
+                Text("🔍", fontSize = 13.sp, color = accent)
                 Spacer(Modifier.width(8.dp))
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
@@ -1449,7 +1660,7 @@ private fun AppListSheet(
                             color = Color.White,
                             fontSize = 14.sp
                         ),
-                        cursorBrush = SolidColor(Color(0xFF1BA1E2)),
+                        cursorBrush = SolidColor(accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -1486,7 +1697,7 @@ private fun AppListSheet(
                         Spacer(Modifier.height(12.dp))
                         Row {
                             TextButton(onClick = { onOpenWebSearch(query) }) {
-                                Text("Найти в интернете", color = Color(0xFF1BA1E2))
+                                Text("Найти в интернете", color = accent)
                             }
                             val showSettings = query.contains("настр", ignoreCase = true)
                             if (showSettings) {
@@ -1508,7 +1719,7 @@ private fun AppListSheet(
                             item(key = "hdr_$letter") {
                                 Text(
                                     text = letter.toString(),
-                                    color = Color(0xFF1BA1E2),
+                                    color = accent,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
                                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)

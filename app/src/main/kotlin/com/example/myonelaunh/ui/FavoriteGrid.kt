@@ -41,6 +41,7 @@ import kotlinx.coroutines.delay
 fun FavoriteGrid(
     favorites: List<QuickApp>,
     badges: Map<String, Int>,
+    labelColor: Color = Color.White,
     iconProvider: @Composable (AppInfo) -> ImageBitmap?,
     onClick: (QuickApp) -> Unit,
     onLongClick: (QuickApp) -> Unit,
@@ -103,6 +104,7 @@ fun FavoriteGrid(
                                     index = index,
                                     app = app,
                                     badgeCount = badges[app.packageName] ?: 0,
+                                    labelColor = labelColor,
                                     iconProvider = iconProvider,
                                     isDragging = isDragging,
                                     dragOffset = if (isDragging) dragOffset else Offset.Zero,
@@ -146,6 +148,7 @@ private fun FavoriteCell(
     index: Int,
     app: QuickApp,
     badgeCount: Int,
+    labelColor: Color,
     iconProvider: @Composable (AppInfo) -> ImageBitmap?,
     isDragging: Boolean,
     dragOffset: Offset,
@@ -229,12 +232,12 @@ private fun FavoriteCell(
                     modifier = Modifier
                         .size(48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.1f)),
+                        .background(labelColor.copy(alpha = 0.12f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = app.label.take(1).uppercase(),
-                        color = Color.White,
+                        color = labelColor,
                         fontWeight = FontWeight.Bold,
                         fontSize = 20.sp
                     )
@@ -252,7 +255,7 @@ private fun FavoriteCell(
         Spacer(Modifier.height(4.dp))
         Text(
             text = app.label,
-            color = Color.White.copy(alpha = 0.85f),
+            color = labelColor.copy(alpha = 0.88f),
             fontSize = 10.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

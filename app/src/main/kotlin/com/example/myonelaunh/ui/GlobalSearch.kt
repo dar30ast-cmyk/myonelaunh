@@ -37,6 +37,8 @@ fun GlobalSearchOverlay(
     allApps: List<AppInfo>,
     badges: Map<String, Int>,
     notificationAccessGranted: Boolean,
+    accentColor: Color = Color(0xFF1BA1E2),
+    isLight: Boolean = false,
     iconProvider: @Composable (AppInfo) -> ImageBitmap?,
     onDismiss: () -> Unit,
     onLaunchApp: (AppInfo) -> Unit,
@@ -47,6 +49,11 @@ fun GlobalSearchOverlay(
     var query by remember { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+
+    val bgColor = if (isLight) Color(0xF5E8EDF4) else Color(0xF20A0E17)
+    val fieldBg = if (isLight) Color(0xFFFFFFFF) else Color(0xFF161B24)
+    val textPrimary = if (isLight) Color(0xFF11151C) else Color.White
+    val textSecondary = if (isLight) Color(0xFF11151C).copy(alpha = 0.55f) else Color.White.copy(alpha = 0.45f)
 
     LaunchedEffect(Unit) {
         delay(180)
@@ -68,7 +75,7 @@ fun GlobalSearchOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xF20A0E17))
+            .background(bgColor)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -89,17 +96,17 @@ fun GlobalSearchOverlay(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF161B24))
+                    .background(fieldBg)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("🔍", fontSize = 16.sp, color = Color.White.copy(alpha = 0.7f))
+                Text("🔍", fontSize = 16.sp, color = accentColor)
                 Spacer(Modifier.width(10.dp))
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
                             text = "Поиск приложений, команд, интернета…",
-                            color = Color.White.copy(alpha = 0.4f),
+                            color = textSecondary,
                             fontSize = 15.sp
                         )
                     }
@@ -108,11 +115,11 @@ fun GlobalSearchOverlay(
                         onValueChange = { query = it },
                         singleLine = true,
                         textStyle = TextStyle(
-                            color = Color.White,
+                            color = textPrimary,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Normal
                         ),
-                        cursorBrush = SolidColor(Color(0xFF1BA1E2)),
+                        cursorBrush = SolidColor(accentColor),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
                             if (trimmed.isNotEmpty()) {
@@ -129,7 +136,7 @@ fun GlobalSearchOverlay(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = "×",
-                        color = Color.White.copy(alpha = 0.8f),
+                        color = textPrimary.copy(alpha = 0.75f),
                         fontSize = 20.sp,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
@@ -153,7 +160,7 @@ fun GlobalSearchOverlay(
                 ) {
                     Text(
                         text = "Начните вводить название приложения",
-                        color = Color.White.copy(alpha = 0.35f),
+                        color = textSecondary,
                         fontSize = 13.sp
                     )
                     if (!notificationAccessGranted) {
@@ -161,7 +168,7 @@ fun GlobalSearchOverlay(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color(0xFF161B24))
+                                .background(fieldBg)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
@@ -173,7 +180,7 @@ fun GlobalSearchOverlay(
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Включить бейджи уведомлений",
-                                color = Color(0xFF1BA1E2),
+                                color = accentColor,
                                 fontSize = 14.sp
                             )
                         }
@@ -190,6 +197,8 @@ fun GlobalSearchOverlay(
                                 icon = "⚙",
                                 title = "Системные настройки Android",
                                 subtitle = "Открыть настройки устройства",
+                                textPrimary = textPrimary,
+                                textSecondary = textSecondary,
                                 onClick = {
                                     keyboard?.hide()
                                     onOpenSettings()
@@ -206,6 +215,8 @@ fun GlobalSearchOverlay(
                         SearchAppRow(
                             app = app,
                             badgeCount = badges[app.packageName] ?: 0,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
                             iconProvider = iconProvider,
                             onClick = {
                                 keyboard?.hide()
@@ -225,7 +236,7 @@ fun GlobalSearchOverlay(
                             ) {
                                 Text(
                                     text = "Приложения не найдены",
-                                    color = Color.White.copy(alpha = 0.45f),
+                                    color = textSecondary,
                                     fontSize = 14.sp
                                 )
                             }
@@ -237,6 +248,8 @@ fun GlobalSearchOverlay(
                             icon = "🌐",
                             title = "Найти в интернете: «$trimmed»",
                             subtitle = "Открыть в браузере",
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
                             onClick = {
                                 keyboard?.hide()
                                 onLaunchWebSearch(trimmed)
@@ -255,6 +268,8 @@ private fun SearchActionRow(
     icon: String,
     title: String,
     subtitle: String,
+    textPrimary: Color,
+    textSecondary: Color,
     onClick: () -> Unit
 ) {
     Row(
@@ -269,22 +284,22 @@ private fun SearchActionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(Color.White.copy(alpha = 0.08f)),
+                .background(textPrimary.copy(alpha = 0.08f)),
             contentAlignment = Alignment.Center
         ) {
-            Text(text = icon, fontSize = 18.sp, color = Color.White)
+            Text(text = icon, fontSize = 18.sp, color = textPrimary)
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
-                color = Color.White,
+                color = textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Medium
             )
             Text(
                 text = subtitle,
-                color = Color.White.copy(alpha = 0.55f),
+                color = textSecondary,
                 fontSize = 12.sp
             )
         }
@@ -296,6 +311,8 @@ private fun SearchActionRow(
 private fun SearchAppRow(
     app: AppInfo,
     badgeCount: Int,
+    textPrimary: Color,
+    textSecondary: Color,
     iconProvider: @Composable (AppInfo) -> ImageBitmap?,
     onClick: () -> Unit
 ) {
@@ -323,12 +340,12 @@ private fun SearchAppRow(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.1f)),
+                    .background(textPrimary.copy(alpha = 0.1f)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = app.label.take(1).uppercase(),
-                    color = Color.White,
+                    color = textPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp
                 )
@@ -338,13 +355,13 @@ private fun SearchAppRow(
         Column(Modifier.weight(1f)) {
             Text(
                 text = app.label,
-                color = Color.White,
+                color = textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Normal
             )
             Text(
                 text = app.packageName,
-                color = Color.White.copy(alpha = 0.4f),
+                color = textSecondary,
                 fontSize = 11.sp
             )
         }
